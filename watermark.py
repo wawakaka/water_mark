@@ -4,17 +4,29 @@ Simple Image Watermark Tool
 Supports both text and image watermarks
 """
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 import argparse
 import os
 
-def add_text_watermark(image_path, output_path, text, position='bottom-right', 
-                       opacity=128, font_size=36, color=(255, 255, 255)):
+def compute_text_color(img, opacity=128):
+    """Return white or grey RGBA color based on image brightness."""
+    gray = img.convert('L')
+    mean = ImageStat.Stat(gray).mean[0]
+    if mean < 128:
+        return (255, 255, 255, opacity)
+    return (128, 128, 128, opacity)
+
+
+def add_text_watermark(image_path, output_path, text, position='bottom-right',
+                       opacity=128, font_size=36, color=(255, 255, 255), auto_color=False):
     """Add text watermark to an image"""
     
     # Open the image
     img = Image.open(image_path).convert('RGBA')
-    
+
+    if auto_color:
+        color = compute_text_color(img)[:3]
+
     # Create a transparent layer for watermark
     watermark = Image.new('RGBA', img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(watermark)
@@ -23,8 +35,8 @@ def add_text_watermark(image_path, output_path, text, position='bottom-right',
     try:
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
     except:
-        font = ImageFont.load_default()
-    
+        font = ImageFont.load_default(size=font_size)
+
     # Get text bounding box
     bbox = draw.textbbox((0, 0), text, font=font)
     text_width = bbox[2] - bbox[0]
@@ -124,7 +136,7 @@ def add_image_watermark(image_path, output_path, watermark_path,
 
 
 def tile_watermark(image_path, output_path, text=None, watermark_path=None,
-                   opacity=128, font_size=36, scale=0.2, density=1.0):
+                   opacity=128, font_size=36, scale=0.2, density=1.0, font_scale=0.4):
     """Tile text or image watermark across the entire image"""
 
     img = Image.open(image_path).convert('RGBA')
@@ -132,21 +144,29 @@ def tile_watermark(image_path, output_path, text=None, watermark_path=None,
 
     if text:
         draw = ImageDraw.Draw(overlay)
+
+        num_cols = max(1, round(img.width * density / 200.0))
+        num_rows = max(1, round(img.height * density / 150.0))
+        step_x = img.width / num_cols
+        step_y = img.height / num_rows
+        font_size = max(8, int(step_y * font_scale))
+
         try:
             font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
         except:
-            font = ImageFont.load_default()
+            font = ImageFont.load_default(size=font_size)
 
         bbox = draw.textbbox((0, 0), text, font=font)
         text_w = bbox[2] - bbox[0]
         text_h = bbox[3] - bbox[1]
 
-        gap_x = int((text_w * 0.5) / density)
-        gap_y = int((font_size * 3) / density)
+        color = compute_text_color(img, opacity)
 
-        for y in range(gap_y, img.height, text_h + gap_y):
-            for x in range(gap_x, img.width, text_w + gap_x):
-                draw.text((x, y), text, fill=(255, 255, 255, opacity), font=font)
+        for row in range(num_rows):
+            y = int(row * step_y + (step_y - text_h) / 2)
+            for col in range(num_cols):
+                x = int(col * step_x + (step_x - text_w) / 2)
+                draw.text((x, y), text, fill=color, font=font)
 
     elif watermark_path:
         wm = Image.open(watermark_path).convert('RGBA')
@@ -230,7 +250,9 @@ def main():
                        help='Tile watermark across the entire image')
     parser.add_argument('--density', type=float, default=1.0,
                        help='Watermark density for tiling (default: 1.0, lower = fewer)')
-    
+    parser.add_argument('--font-scale', type=float, default=0.4,
+                       help='Font size as fraction of tile height for tiling (default: 0.4)')
+
     args = parser.parse_args()
     
     # Validate arguments
@@ -246,12 +268,14 @@ def main():
             batch_watermark(args.input, watermark_text=args.text,
                           output_folder=args.output, tile=args.tile,
                           position=args.position, opacity=args.opacity,
-                          font_size=args.font_size, density=args.density)
+                          font_size=args.font_size, density=args.density,
+                          font_scale=args.font_scale)
         else:
             batch_watermark(args.input, watermark_image=args.image,
                           output_folder=args.output, tile=args.tile,
                           position=args.position, opacity=args.opacity,
-                          scale=args.scale, density=args.density)
+                          scale=args.scale, density=args.density,
+                          font_scale=args.font_scale)
     else:
         if not args.output:
             base, ext = os.path.splitext(args.input)
@@ -261,11 +285,11 @@ def main():
             tile_watermark(args.input, args.output, text=args.text,
                          watermark_path=args.image, opacity=args.opacity,
                          font_size=args.font_size, scale=args.scale,
-                         density=args.density)
+                         density=args.density, font_scale=args.font_scale)
         elif args.text:
             add_text_watermark(args.input, args.output, args.text,
                              position=args.position, opacity=args.opacity,
-                             font_size=args.font_size)
+                             font_size=args.font_size, auto_color=True)
         else:
             add_image_watermark(args.input, args.output, args.image,
                               position=args.position, opacity=args.opacity,
